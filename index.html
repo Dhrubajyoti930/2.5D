@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>2.5D Architect Pro - Z-Engine</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+    <style>
+        :root { --bg: #050505; --sidebar: #111; --accent: #00ffaa; --text: #ccc; }
+        body { margin: 0; padding: 0; display: flex; background: var(--bg); font-family: 'Courier New', monospace; overflow: hidden; color: var(--text); }
+        
+        #sidebar { 
+            width: 320px; height: 100vh; background: var(--sidebar); 
+            display: flex; flex-direction: column; border-right: 1px solid #333; 
+            transition: margin-left 0.3s ease; z-index: 10;
+        }
+        #sidebar.minimized { margin-left: -320px; }
+        
+        #ui-toggle {
+            position: absolute; left: 320px; top: 10px; z-index: 100;
+            background: var(--sidebar); color: var(--accent); border: 1px solid #333;
+            padding: 5px 10px; cursor: pointer; transition: left 0.3s ease;
+        }
+        #sidebar.minimized + #ui-toggle { left: 10px; }
+
+        .section-label { padding: 10px; background: #1a1a1a; font-size: 10px; text-transform: uppercase; letter-spacing: 2px; color: #555; }
+        textarea { flex-grow: 1; background: #000; color: var(--accent); border: none; padding: 15px; font-family: 'Consolas', monospace; font-size: 12px; outline: none; resize: none; border-bottom: 1px solid #333; }
+        
+        .slider-group { padding: 10px; background: #0a0a0a; display: flex; flex-direction: column; gap: 5px; border-bottom: 1px solid #333; }
+        label { font-size: 9px; color: #666; display: flex; justify-content: space-between; }
+        input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+        
+        .controls { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+        .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+        
+        input[type="text"] { background: #000; color: #fff; border: 1px solid #333; padding: 8px; font-size: 11px; outline: none; }
+        button { padding: 8px; cursor: pointer; border: none; border-radius: 4px; background: var(--accent); color: #000; font-weight: bold; font-size: 11px; }
+        button.secondary { background: #333; color: #ccc; }
+        button.danger { background: #422; color: #f55; }
+
+        #canvas-container { flex-grow: 1; position: relative; }
+        #library { max-height: 120px; overflow-y: auto; background: #000; margin: 5px 0; border: 1px solid #222; }
+        .lib-item { padding: 6px; font-size: 11px; cursor: pointer; border-bottom: 1px solid #111; }
+        .lib-item:hover { background: #222; }
+        .hint { font-size: 9px; color: #555; text-align: center; margin-top: 5px; line-height: 1.4; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <div class="section-label">Prefab Editor</div>
+    <textarea id="code-input" spellcheck="false">
+this.draw = function(p, r, isGhost) {
+  let bZ = this.z || 0;
+  // draw3DBox(x, y, z, width, depth, height, [r,g,b], p, r, isGhost)
+  draw3DBox(this.x, this.y, bZ, 30, 20, 25, [100, 60, 30], p, r, isGhost);
+};</textarea>
+
+    <div class="slider-group">
+        <label>PITCH <span id="val-pitch">0.50</span></label>
+        <input type="range" id="pitch" min="0.1" max="1.0" step="0.01" value="0.5">
+        
+        <label>ORBIT (Rotation) <span id="val-rot">0.00</span></label>
+        <input type="range" id="rotation" min="0" max="6.28" step="0.01" value="0">
+        
+        <label>Z-LEVEL (Elevation) <span id="val-z">0</span></label>
+        <input type="range" id="z-level" min="0" max="400" step="1" value="0">
+    </div>
+
+    <div class="controls">
+        <input type="text" id="obj-name" placeholder="Prefab Name...">
+        <div class="btn-row">
+            <button onclick="saveObject()">Save Prefab</button>
+            <button class="secondary" onclick="undo()" style="color:#ff8888;">Undo</button>
+        </div>
+
+        <div id="library"></div>
+
+        <div class="section-label" style="padding: 5px 0;">3D Templates</div>
+        <div class="btn-row">
+            <button class="secondary" onclick="insertTemplate('box')">3D Box</button>
+            <button class="secondary" onclick="insertTemplate('pyramid')">Pyramid</button>
+        </div>
+        
+        <div class="btn-row" style="margin-top:10px;">
+            <button class="secondary" onclick="exportScene()">Export</button>
+            <button class="secondary" onclick="document.getElementById('file-input').click()">Import</button>
+        </div>
+        <input type="file" id="file-input" style="display:none" onchange="importScene(event)">
+        
+        <div class="hint">
+            <b>WASD: Move</b> | <b>SPACE: Place</b><br>
+            <b>CTRL+Z: Undo</b> | <b>TAB: Hide UI</b>
+        </div>
+    </div>
+</div>
+
+<button id="ui-toggle" onclick="toggleUI()">☰</button>
+<div id="canvas-container"><div id="p5-canvas"></div></div>
+
+<script>
+    let sceneObjects = [];
+    let library = JSON.parse(localStorage.getItem('isoLibrary_V12')) || {};
+    let selectedType = null;
+    let isMinimized = false;
+    let targetX = 0, targetY = 0, moveSpeed = 6;
+
+    function setup() {
+        let cnv = createCanvas(windowWidth - 320, windowHeight);
+        cnv.parent('p5-canvas');
+        updateLibraryUI();
+    }
+
+    function draw() {
+        background(8);
+        let p = parseFloat(document.getElementById('pitch').value);
+        let r = parseFloat(document.getElementById('rotation').value);
+        let zLvl = parseFloat(document.getElementById('z-level').value);
+
+        document.getElementById('val-pitch').innerText = p.toFixed(2);
+        document.getElementById('val-rot').innerText = r.toFixed(2);
+        document.getElementById('val-z').innerText = zLvl;
+
+        handleMovement(r);
+        translate(width / 2, height / 2);
+        
+        let targetPos = project(targetX, targetY, p, r);
+        push();
+        translate(-targetPos.x, -targetPos.y + zLvl);
+
+        // Grid
+        stroke(35);
+        for (let i = -1000; i <= 1000; i += 50) {
+            let p1 = project(-1000, i, p, r), p2 = project(1000, i, p, r);
+            line(p1.x, p1.y, p2.x, p2.y);
+            let p3 = project(i, -1000, p, r), p4 = project(i, 1000, p, r);
+            line(p3.x, p3.y, p4.x, p4.y);
+        }
+
+        // Render & Sort
+        let renderList = [...sceneObjects];
+        if (selectedType && library[selectedType]) {
+            renderList.push({ x: targetX, y: targetY, z: zLvl, isGhost: true, type: selectedType });
+        }
+
+        renderList.sort((a, b) => {
+            let layerA = a.layer || 0; let layerB = b.layer || 0;
+            if (layerA !== layerB) return layerA - layerB;
+            let az = (a.x * sin(r) + a.y * cos(r)) + (a.z || 0);
+            let bz = (b.x * sin(r) + b.y * cos(r)) + (b.z || 0);
+            return az - bz;
+        });
+
+        for (let obj of renderList) {
+            try {
+                if (!obj.draw) {
+                    let code = obj.isGhost ? library[obj.type] : obj.code;
+                    new Function(code).call(obj);
+                }
+                obj.draw(p, r, obj.isGhost);
+            } catch (e) { drawErrorSprite(obj.x, obj.y, obj.z || 0, p, r); }
+        }
+
+        // Reticle
+        stroke(255, 100, 0); noFill();
+        ellipse(targetPos.x, targetPos.y - zLvl, 10, 5);
+        pop();
+    }
+
+    // --- Core Logic ---
+    function undo() { sceneObjects.pop(); }
+
+    function handleMovement(r) {
+        if (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT') return;
+        let dx = 0, dy = 0;
+        if (keyIsDown(87)) dy -= moveSpeed; if (keyIsDown(83)) dy += moveSpeed;
+        if (keyIsDown(65)) dx -= moveSpeed; if (keyIsDown(68)) dx += moveSpeed;
+        targetX += dx * cos(-r) - dy * sin(-r);
+        targetY += dx * sin(-r) + dy * cos(-r);
+    }
+
+    function keyPressed() {
+        if (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT') return;
+        if (key === ' ' || key === 'p') placeObject();
+        if (key === 'r') { targetX = 0; targetY = 0; }
+        if (keyCode === TAB) { toggleUI(); return false; }
+        if (keyControl && key === 'z') undo();
+    }
+
+    function placeObject() {
+        if (selectedType && library[selectedType]) {
+            let currentZ = parseFloat(document.getElementById('z-level').value);
+            sceneObjects.push({ x: targetX, y: targetY, z: currentZ, type: selectedType, code: library[selectedType] });
+        }
+    }
+
+    // --- Template System ---
+    function insertTemplate(type) {
+        const templates = {
+            box: `this.draw = function(p, r, isGhost) {\n  let bZ = this.z || 0;\n  draw3DBox(this.x, this.y, bZ, 40, 40, 40, [150, 100, 50], p, r, isGhost);\n};`,
+            pyramid: `this.draw = function(p, r, isGhost) {\n  let bZ = this.z || 0;\n  draw3DPyramid(this.x, this.y, bZ, 50, 80, [100, 150, 200], p, r, isGhost);\n};`
+        };
+        document.getElementById('code-input').value = templates[type];
+    }
+
+    // --- Helper Implicit Primitives ---
+    function draw3DBox(x, y, z, w, d, h, col, p, r, isGhost) {
+        let alpha = isGhost ? 150 : 255;
+        let hw = w/2, hd = d/2;
+        let faces = [
+            { x: x, y: y-hd, draw: () => drawWall(x-hw, y-hd, x+hw, y-hd, z, h, [col[0]*0.7, col[1]*0.7, col[2]*0.7, alpha], p, r) },
+            { x: x, y: y+hd, draw: () => drawWall(x-hw, y+hd, x+hw, y+hd, z, h, [col[0], col[1], col[2], alpha], p, r) },
+            { x: x-hw, y: y, draw: () => drawWall(x-hw, y-hd, x-hw, y+hd, z, h, [col[0]*0.8, col[1]*0.8, col[2]*0.8, alpha], p, r) },
+            { x: x+hw, y: y, draw: () => drawWall(x+hw, y-hd, x+hw, y+hd, z, h, [col[0]*0.6, col[1]*0.6, col[2]*0.6, alpha], p, r) }
+        ];
+        faces.sort((a, b) => (a.x * sin(r) + a.y * cos(r)) - (b.x * sin(r) + b.y * cos(r)));
+        faces.forEach(f => f.draw());
+        // Top
+        let c = [project(x-hw, y-hd, p, r), project(x+hw, y-hd, p, r), project(x+hw, y+hd, p, r), project(x-hw, y+hd, p, r)];
+        fill(col[0]*1.2, col[1]*1.2, col[2]*1.2, alpha); stroke(0, alpha*0.2);
+        beginShape(); c.forEach(pt => vertex(pt.x, pt.y - (z + h))); endShape(CLOSE);
+    }
+
+    function draw3DPyramid(x, y, z, size, h, col, p, r, isGhost) {
+        let alpha = isGhost ? 150 : 255;
+        let hs = size/2;
+        let tip = project(x, y, p, r);
+        let b = [project(x-hs, y-hs, p, r), project(x+hs, y-hs, p, r), project(x+hs, y+hs, p, r), project(x-hs, y+hs, p, r)];
+        let sides = [
+            { z: (x-hs)*sin(r)+(y)*cos(r), d: () => drawTri(b[0], b[3], tip, z, h, [col[0]*0.8, col[1]*0.8, col[2]*0.8, alpha]) },
+            { z: (x+hs)*sin(r)+(y)*cos(r), d: () => drawTri(b[1], b[2], tip, z, h, [col[0]*0.6, col[1]*0.6, col[2]*0.6, alpha]) },
+            { z: (x)*sin(r)+(y-hs)*cos(r), d: () => drawTri(b[0], b[1], tip, z, h, [col[0]*0.7, col[1]*0.7, col[2]*0.7, alpha]) },
+            { z: (x)*sin(r)+(y+hs)*cos(r), d: () => drawTri(b[3], b[2], tip, z, h, [col[0], col[1], col[2], alpha]) }
+        ];
+        sides.sort((a, b) => a.z - b.z);
+        sides.forEach(s => s.d());
+    }
+
+    function drawTri(p1, p2, tip, z, h, col) {
+        fill(col); stroke(0, col[3]*0.2);
+        beginShape();
+        vertex(p1.x, p1.y - z); vertex(p2.x, p2.y - z); vertex(tip.x, tip.y - (z + h));
+        endShape(CLOSE);
+    }
+
+    function drawWall(x1, y1, x2, y2, z, h, col, p, r) {
+        let p1 = project(x1, y1, p, r), p2 = project(x2, y2, p, r);
+        fill(col); stroke(0, col[3]*0.2);
+        beginShape();
+        vertex(p1.x, p1.y - z); vertex(p2.x, p2.y - z);
+        vertex(p2.x, p2.y - (z + h)); vertex(p1.x, p1.y - (z + h));
+        endShape(CLOSE);
+    }
+
+    function project(gx, gy, pitch, rot) {
+        let rx = gx * cos(rot) - gy * sin(rot);
+        let ry = gx * sin(rot) + gy * cos(rot);
+        return { x: (rx - ry) * 0.866, y: (rx + ry) * pitch };
+    }
+
+    function drawFlatSprite(gx, gy, gz, w, h, col, p, r) {
+        let pos = project(gx, gy, p, r);
+        push(); translate(pos.x, pos.y - gz);
+        rectMode(CENTER); noStroke();
+        fill(0, col[3] === 150 ? 30 : 60); ellipse(0, 0, w * 0.8, (w * 0.4) * p);
+        fill(col[0], col[1], col[2], col[3] || 255); rect(0, -h/2, w, h);
+        pop();
+    }
+
+    function drawErrorSprite(gx, gy, gz, p, r) {
+        let pos = project(gx, gy, p, r);
+        push(); translate(pos.x, pos.y - gz);
+        stroke(255, 0, 0); noFill(); rect(0, -15, 20, 30);
+        pop();
+    }
+
+    // --- UI/Storage ---
+    function saveObject() {
+        let n = document.getElementById('obj-name').value || "Object";
+        library[n] = document.getElementById('code-input').value;
+        localStorage.setItem('isoLibrary_V12', JSON.stringify(library));
+        updateLibraryUI();
+    }
+
+    function updateLibraryUI() {
+        const container = document.getElementById('library');
+        container.innerHTML = "";
+        for (let n in library) {
+            let d = document.createElement('div');
+            d.className = "lib-item"; d.innerText = n;
+            d.onclick = () => { 
+                selectedType = n; 
+                document.getElementById('code-input').value = library[n];
+                document.getElementById('obj-name').value = n;
+            };
+            container.appendChild(d);
+        }
+    }
+
+    function toggleUI() {
+        isMinimized = !isMinimized;
+        document.getElementById('sidebar').classList.toggle('minimized');
+        resizeCanvas(isMinimized ? windowWidth : windowWidth - 320, windowHeight);
+    }
+
+    function windowResized() {
+        resizeCanvas(isMinimized ? windowWidth : windowWidth - 320, windowHeight);
+    }
+
+    function exportScene() {
+        const data = { objects: sceneObjects, library: library };
+        const blob = new Blob([JSON.stringify(data)], {type: 'application/json'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `scene_${Date.now()}.json`;
+        a.click();
+    }
+
+    function importScene(e) {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            const data = JSON.parse(event.target.result);
+            sceneObjects = data.objects;
+            library = data.library;
+            updateLibraryUI();
+        };
+        reader.readAsText(e.target.files[0]);
+    }
+</script>
+</body>
+</html>
